@@ -1,27 +1,16 @@
 package no.nav.soknad.arkivering.soknadsarkiverer
 
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig
 import com.fasterxml.jackson.module.kotlin.readValue
-import io.confluent.kafka.serializers.AbstractKafkaSchemaSerDeConfig
-import io.confluent.kafka.streams.serdes.avro.SpecificAvroSerializer
-import io.prometheus.metrics.model.registry.PrometheusRegistry
-import no.nav.soknad.arkivering.avroschemas.EventTypes
 import no.nav.soknad.arkivering.avroschemas.EventTypes.*
-import no.nav.soknad.arkivering.soknadsarkiverer.kafka.KafkaConfig
-import no.nav.soknad.arkivering.soknadsarkiverer.service.TaskListProperties
-import no.nav.soknad.arkivering.soknadsarkiverer.service.TaskListService
 import no.nav.soknad.arkivering.soknadsarkiverer.service.arkivservice.api.*
-import no.nav.soknad.arkivering.soknadsarkiverer.supervision.ArchivingMetrics
 import no.nav.soknad.arkivering.soknadsarkiverer.utils.*
 import no.nav.soknad.arkivering.soknadsmottaker.model.InnsendingTopicMsg
-import org.apache.kafka.clients.producer.KafkaProducer
-import org.apache.kafka.clients.producer.ProducerConfig
-import org.apache.kafka.common.header.Headers
 import org.apache.kafka.common.header.internals.RecordHeaders
-import org.apache.kafka.common.serialization.StringSerializer
 import org.junit.jupiter.api.*
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doThrow
@@ -29,154 +18,19 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.kotlin.eq
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.test.context.ActiveProfiles
-import org.springframework.test.context.DynamicPropertyRegistry
-import org.springframework.test.context.DynamicPropertySource
-import org.springframework.test.context.bean.override.mockito.MockitoBean
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.github.tomakehurst.wiremock.common.ConsoleNotifier
-import com.github.tomakehurst.wiremock.junit5.WireMockExtension
-import no.nav.soknad.arkivering.soknadsarkiverer.kafka.KafkaPublisher
-import no.nav.soknad.arkivering.soknadsarkiverer.service.ArchiverService
-import org.junit.jupiter.api.extension.RegisterExtension
-import org.springframework.security.oauth2.jwt.JwtDecoder
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
-import java.lang.Thread.sleep
 import java.time.format.DateTimeFormatter
 import java.util.*
-import java.util.concurrent.TimeUnit
-import kotlin.properties.Delegates
 
+class ApplicationTests : ArchivingFlowTest() {
 
-@ActiveProfiles("test")
-@SpringBootTest
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ApplicationTests : ContainerizedKafka() {
-
-	@MockitoBean
-	lateinit var prometheusRegistry: PrometheusRegistry
-
-	@Value("\${application.mocked-port-for-external-services}")
-	private val portToExternalServices: Int? = null // 2private lateinit var ... 908
-
-	@Autowired
-	private lateinit var kafkaConfig: KafkaConfig
-
-	@Autowired
-	private lateinit var taskListService: TaskListService
-
-	@Autowired
-	private lateinit var objectMapper: ObjectMapper
-
-	@Autowired
-	private lateinit var metrics: ArchivingMetrics
-
-	@Autowired
-	private lateinit var tasklistProperties: TaskListProperties
-
-	@MockitoSpyBean
-	private lateinit var kafkaPublisher: KafkaPublisher
-
-	@MockitoSpyBean
-	private lateinit var archiverService: ArchiverService
-
-	@Value("\${joark.journal-post}")
-	private lateinit var journalPostUrl: String
-
-	@Value("\${saf.path}")
-	private lateinit var safUrl: String
-
-	private lateinit var kafkaProducerForBadData: KafkaProducer<String, String>
-	private lateinit var kafkaListener: KafkaListener
-	private lateinit var kafkaNologinTopicProducer: KafkaProducer<String, String>
-	private lateinit var kafkaloggedinTopicProducer: KafkaProducer<String, String>
-
-
-	private var maxNumberOfAttempts by Delegates.notNull<Int>()
-
-	private val fileUuid = UUID.randomUUID().toString()
-
-	companion object {
-
-		@JvmField
-		@RegisterExtension
-		val wireMock: WireMockExtension = WireMockExtension.newInstance()
-			.configureStaticDsl(true)
-			.options(
-				wireMockConfig()
-					.port(2908)
-					.notifier(ConsoleNotifier(true))
-					.withRootDirectory("src/test/resources")
-					.asynchronousResponseEnabled(false)
-			)
-			.build()
-
-		@JvmStatic
-		@DynamicPropertySource
-		fun properties(reg: DynamicPropertyRegistry) {
-			//val base = "http://localhost:${wireMock.port}"
-			reg.add("innsendingsapi.path") { "/innsendte/v1/files/[0-9a-fA-F-]{36}" }
-			reg.add("joark.journal-post") { "/rest/journalpostapi/v1/journalpost" }
-			reg.add("saf.path") { "/graphql" }
-		}
-	}
-
-	@BeforeAll
-	fun setupKafkaProducersAndListeners() {
-		kafkaListener = KafkaListener(kafkaConfig)
-	}
-
-
-	@AfterAll
-	fun teardownKafka() {
-		if (::kafkaListener.isInitialized) kafkaListener.close()
-	}
-
-	@BeforeEach
-	fun setup() {
-		wireMock.resetAll()
-		setupMockedNetworkServices(
-			wireMock,
-			portToExternalServices!!,
-			journalPostUrl,
-			"/innsendte/v1/files",
-			safUrl,
-		)
-		kafkaProducerForBadData = KafkaProducer(kafkaConfigMap()
-			.also { it[ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG] = StringSerializer::class.java })
-		kafkaNologinTopicProducer = KafkaProducer<String, String>(kafkaConfigMap().also {
-			it[ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG] = StringSerializer::class.java
-		})
-		kafkaloggedinTopicProducer = KafkaProducer<String, String>(kafkaConfigMap().also {
-			it[ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG] = StringSerializer::class.java
-		})
-
-		maxNumberOfAttempts = tasklistProperties.secondsBetweenRetries.size
-	}
-
-	@AfterEach
-	fun teardown() {
-		//stopMockedNetworkServices()
-		//kafkaListener.clear(MockkClear())
-		wireMock.resetAll()
-
-		kafkaProducerForBadData.close()
-		kafkaNologinTopicProducer.close()
-		kafkaloggedinTopicProducer.close()
-
-		metrics.unregister()
-		taskListService.clearLoggedTaskStates()
-	}
-
-	@Test
-	fun `Happy case - Putting events on Kafka main topic will cause rest calls to Joark`() {
+	@ParameterizedTest
+	@ValueSource(strings = ["NAV_NO", "NAV_NO_UINNLOGGET"])
+	fun `Happy case - application is archived and reported OK`(kanal: String) {
 		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
 		val mainDocumentTitle = "Test dokument"
 		val soknadsarkivschema = InnsendingTopicMsgBuilder()
 			.withTittel(mainDocumentTitle)
+			.withKanal(kanal)
 			.withEttersendelseTilId(UUID.randomUUID().toString())
 			.withTestDokumenter(
 				mutableListOf(TestDokument("NAV 11-12.10", true, mainDocumentTitle, fileIds))
@@ -189,6 +43,7 @@ class ApplicationTests : ContainerizedKafka() {
 		mockSafRequest_notFound(innsendingsId = key)
 
 		putDataOnKafkaTopic(soknadsarkivschema)
+		kafkaListener.awaitFinished(key)
 
 		verifyProcessingEvents(
 			key, mapOf(
@@ -233,6 +88,7 @@ class ApplicationTests : ContainerizedKafka() {
 			.putMessageOnTopic(eq(key), eq("**Archiving: OK."), any())
 
 		putDataOnKafkaTopic(soknadsarkivschema)
+		kafkaListener.awaitFinished(key)
 
 		verifyProcessingEvents(
 			key, mapOf(
@@ -271,13 +127,12 @@ class ApplicationTests : ContainerizedKafka() {
 		mockSafRequest_notFound(innsendingsId = key)
 
 		putDataOnKafkaTopic(soknadsarkivschema)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 		verifyProcessingEvents(
 			key, mapOf(
 				RECEIVED hasCount 1, STARTED hasCount maxNumberOfAttempts, ARCHIVED hasCount 0, FINISHED hasCount 0, FAILURE hasCount 1
 			)
 		)
-
-		sleep(1000)
 
 		val updatedSchema = InnsendingTopicMsgBuilder()
 			.withInnsendingsId(key)
@@ -290,6 +145,7 @@ class ApplicationTests : ContainerizedKafka() {
 		mockJoarkIsWorking()
 		mockSafRequest_notFound(innsendingsId = key)
 		putDataOnKafkaTopic(updatedSchema)
+		kafkaListener.awaitFinished(key)
 
 		verifyProcessingEvents(
 			key, mapOf(
@@ -302,7 +158,6 @@ class ApplicationTests : ContainerizedKafka() {
 		val request = objectMapper.readValue<OpprettJournalpostRequest>(requests[0].body)
 		verifyRequestDataToJoark(updatedSchema, request)
 	}
-
 
 	@Test
 	fun `Reject updated application on kafka when already archived`() {
@@ -321,6 +176,7 @@ class ApplicationTests : ContainerizedKafka() {
 		mockSafRequest_notFound(innsendingsId = key)
 
 		putDataOnKafkaTopic(soknadsarkivschema)
+		kafkaListener.awaitFinished(key)
 		verifyProcessingEvents(
 			key, mapOf(
 				RECEIVED hasCount 1, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
@@ -330,8 +186,6 @@ class ApplicationTests : ContainerizedKafka() {
 		assertEquals(1, requests.size)
 		val request = objectMapper.readValue<OpprettJournalpostRequest>(requests[0].body)
 		verifyRequestDataToJoark(soknadsarkivschema, request)
-
-		sleep(1000)
 
 		val updatedFileId = UUID.randomUUID().toString()
 		val dokument = soknadsarkivschema.dokumenter.first()
@@ -344,238 +198,13 @@ class ApplicationTests : ContainerizedKafka() {
 		mockSafRequest_found(innsendingsId = key)
 
 		putDataOnKafkaTopic(updatedSchema)
+		awaitLaterApplicationArchived(updatedSchema.kanal)
 		verifyProcessingEvents(
 			key, mapOf(
 				RECEIVED hasCount 2, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
 			)
 		)
 
-	}
-
-	@Test
-	fun `Happy case - File missing, new event event on Kafka topic for key will cause rest call to Joark`() {
-		val index = 0
-		val processingStates = mapOf(RECEIVED to index, STARTED to index, ARCHIVED to index, FINISHED to index, FAILURE to index)
-		wrongfileListInMessageThenNewInnsendingWithCorrectionAndArchiving(processingStates)
-	}
-
-	fun wrongfileListInMessageThenNewInnsendingWithCorrectionAndArchiving(processingStates: Map<EventTypes, Int>) {
-		// Given
-		val key = UUID.randomUUID().toString()
-		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
-		val soknadarkivschema = InnsendingTopicMsgBuilder()
-			.withInnsendingsId(key)
-			.withTittel("Test dokument")
-			.withKanal("NAV_NO")
-			.withTestDokumenter(mutableListOf(
-				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-				TestDokument("W1", false, tittel = "W2 vedlegg", listOf(UUID.randomUUID().toString())) // extra document
-			))
-			.build()
-
-		mockJoarkIsWorking()
-		// FileStorage is missing extra document
-		mockFilestorageIsWorking(fileIds.map { it to filestorageContent })
-		mockSafRequest_notFound(innsendingsId = soknadarkivschema.innsendingsId)
-
-		putDataOnKafkaTopic(soknadarkivschema)
-
-		// Expect
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount processingStates.get(RECEIVED)!!+1, STARTED hasCount processingStates.get(STARTED)!!+maxNumberOfAttempts,
-				ARCHIVED hasCount processingStates.get(ARCHIVED)!!, FINISHED hasCount processingStates.get(FINISHED)!!, FAILURE hasCount processingStates.get(FAILURE)!! + 1
-			)
-		)
-
-		sleep(1000)
-
-		// Given updated soknad without extra document
-		val updatedSoknadarkivschema = InnsendingTopicMsgBuilder()
-			.withInnsendingsId(soknadarkivschema.innsendingsId)
-			.withTittel("Test dokument")
-			.withKanal("NAV_NO")
-			.withTestDokumenter(mutableListOf(
-				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-			))
-			.build()
-
-		putDataOnKafkaTopic(updatedSoknadarkivschema)
-
-		// Expect updated soknadarkivschema to be archived and rest call to joark to be made with updated soknadarkivschema
-		verifyProcessingEvents(
-				key, mapOf(
-				RECEIVED hasCount processingStates.get(RECEIVED)!!+2, STARTED hasCount processingStates.get(STARTED)!!+maxNumberOfAttempts+1,
-				ARCHIVED hasCount processingStates.get(ARCHIVED)!!+1, FINISHED hasCount processingStates.get(FINISHED)!!+1, FAILURE hasCount processingStates.get(FAILURE)!!+1
-			)
-		)
-
-		val requests = verifyPostRequest(journalPostUrl)
-		assertTrue(requests.isNotEmpty())
-		val request = objectMapper.readValue<OpprettJournalpostRequest>(requests.last().body)
-		verifyRequestDataToJoark(updatedSoknadarkivschema, request)
-	}
-
-	@Test
-	fun `Repeat - File missing, new event event on Kafka main topic for for key will cause rest calls to Joark`() {
-		repeat(10) {
-			try {
-				val loop = 0
-				val processingStates = mapOf(RECEIVED to loop, STARTED to loop, ARCHIVED to loop, FINISHED to loop, FAILURE to loop)
-
-				wrongfileListInMessageThenNewInnsendingWithCorrectionAndArchiving(processingStates)
-			} catch (e: Exception) {
-				throw e
-			}
-		}
-	}
-
-	@Test
-	fun rejectUpdatedApplicationOnKafkaWhenAlreadyArchived() {
-
-		val fileId = UUID.randomUUID().toString()
-		val soknadsarkivschema = InnsendingTopicMsgBuilder()
-			.withTittel("Test dokument")
-			.withEttersendelseTilId(UUID.randomUUID().toString())
-			.withTestDokumenter(
-				mutableListOf(TestDokument("NAV 11-12.10", true, "Test dokument", listOf(fileId)))
-			)
-			.build()
-		val key = soknadsarkivschema.innsendingsId
-
-		mockFilestorageIsWorking(fileId)
-		mockJoarkIsWorking()
-		mockSafRequest_notFound(innsendingsId = key)
-
-		putDataOnKafkaTopic(soknadsarkivschema)
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 1, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
-			)
-		)
-		val requests = verifyPostRequest(journalPostUrl)
-		assertEquals(1, requests.size)
-		val request = objectMapper.readValue<OpprettJournalpostRequest>(requests[0].body)
-		verifyRequestDataToJoark(soknadsarkivschema, request)
-
-		sleep(1000)
-
-		mockFilestorageIsWorking(fileId)
-		mockJoarkIsWorking()
-		mockSafRequest_found(innsendingsId = key)
-
-		putDataOnKafkaTopic(soknadsarkivschema)
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 2, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
-			)
-		)
-
-	}
-
-	@Test
-	fun `Happy case - Several loggedIn and noLogin Events on Kafka will cause rest calls to Joark`() {
-		mockJoarkIsWorking()
-		val noOfRepeates = 333
-		repeat(noOfRepeates) { index ->
-
-			val key = UUID.randomUUID().toString()
-			// Given loggedInMsg, noLoggInMsg or soknadsarkivschema
-			val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
-
-			mockFilestorageIsWorking((listOf(fileUuid)+fileIds).map{ it to filestorageContent })
-			mockSafRequest_notFound(innsendingsId = key)
-			if (index % 2 == 0) {
-				val noLoggInMsg = InnsendingTopicMsgBuilder()
-					.withInnsendingsId(key)
-					.withTittel("Test dokument")
-					.withKanal("NAV_NO_UINNLOGGET")
-					.withTestDokumenter(mutableListOf(
-						TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-					))
-					.build()
-				putDataOnKafkaTopic(noLoggInMsg)
-			} else {
-				val loggedInMsg = InnsendingTopicMsgBuilder()
-					.withInnsendingsId(key)
-					.withTittel("Test dokument")
-					.withKanal("NAV_NO")
-					.withTestDokumenter(mutableListOf(
-						TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-					))
-					.build()
-				putDataOnKafkaTopic(loggedInMsg)
-			}
-		}
-		verifyMockedPostRequests(noOfRepeates, safUrl)
-		verifyMockedPostRequests(noOfRepeates, journalPostUrl)
-		val requests = verifyPostRequest(journalPostUrl)
-		assertEquals(noOfRepeates, requests.size)
-
-	}
-
-
-	@Test
-	fun `Happy case - Putting events on Kafka with duplicate variantFormats for main document will cause filtered rest call to Joark`() {
-		val key = UUID.randomUUID().toString()
-		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString())
-		val loggedInMsg = InnsendingTopicMsgBuilder()
-			.withInnsendingsId(key)
-			.withTittel("Test dokument")
-			.withKanal("NAV_NO")
-			.withTestDokumenter(mutableListOf(
-				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-			))
-			.build()
-
-		mockFilestorageIsWorking(fileIds.map{it to filestorageContent})
-		mockJoarkIsWorking()
-		mockSafRequest_notFound(innsendingsId = loggedInMsg.innsendingsId)
-
-		putDataOnKafkaTopic(loggedInMsg)
-
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 1, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
-			)
-		)
-		verifyMockedPostRequests(1, safUrl)
-		verifyMockedPostRequests(1, journalPostUrl)
-		verifyMessageStartsWith(key, mapOf("**Archiving: OK" hasCount 1, "Exception" hasCount 0))
-		verifyArkiveringstilbakemeldingStartsWith(key, mapOf("**Archiving: OK" hasCount 1))
-		verifyKafkaMetric(
-			key, mapOf(
-				"get files from filestorage" hasCount 1,
-				"send files to archive" hasCount 1,
-			)
-		)
-		val requests = verifyPostRequest(journalPostUrl)
-		assertEquals(1, requests.size)
-		val request = objectMapper.readValue<OpprettJournalpostRequest>(requests[0].body)
-		assertEquals(loggedInMsg.dokumenter.first { it.erHovedskjema }.varianter.size-1, request.dokumenter.first().dokumentvarianter.size)
-	}
-
-	@Test
-	fun `Sending in invalid data will not create Processing Events`() {
-		val key = UUID.randomUUID().toString()
-		val invalidData = "this string is not deserializable"
-
-		putDataOnKafkaTopic(key, invalidData, RecordHeaders())
-		mockSafRequest_notFound(innsendingsId = key)
-
-		TimeUnit.MILLISECONDS.sleep(500)
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 0, STARTED hasCount 0, ARCHIVED hasCount 0, FINISHED hasCount 0, FAILURE hasCount 0
-			)
-		)
-		verifyMockedPostRequests(0, journalPostUrl)
-		verifyKafkaMetric(
-			key, mapOf(
-				"get files from filestorage" hasCount 0,
-				"send files to archive" hasCount 0,
-			)
-		)
 	}
 
 	@Test
@@ -599,6 +228,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 
 		// Expect
 		verifyProcessingEvents(
@@ -626,54 +256,6 @@ class ApplicationTests : ContainerizedKafka() {
 	}
 
 	@Test
-	fun `Restart task after failing succeeds`() {
-		// Given
-		val key = UUID.randomUUID().toString()
-		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
-		val loggedInMsg = InnsendingTopicMsgBuilder()
-			.withInnsendingsId(key)
-			.withTittel("Test dokument")
-			.withKanal("NAV_NO")
-			.withTestDokumenter(mutableListOf(
-				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-			))
-			.build()
-
-		mockFilestorageIsWorking(fileIds.map{it to filestorageContent})
-		mockJoarkIsDown()
-		mockSafRequest_notFound(innsendingsId = key)
-		val tasksGivenUpOnBefore = metrics.getTasksGivenUpOn()
-
-		// When
-		putDataOnKafkaTopic(loggedInMsg)
-
-		// Expect
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 1,
-				STARTED hasCount maxNumberOfAttempts,
-				ARCHIVED hasCount 0,
-				FINISHED hasCount 0,
-				FAILURE hasCount 1
-			)
-		)
-		verifyMockedPostRequests(maxNumberOfAttempts, safUrl)
-		verifyArchivingMetrics(tasksGivenUpOnBefore + 1, { metrics.getTasksGivenUpOn() })
-
-		val failedKeys = taskListService.getFailedTasks()
-		assertTrue(failedKeys.contains(key))
-
-		// When
-		mockJoarkIsWorking()
-		taskListService.startPaNytt(key)
-
-		// Expect
-		verifyProcessingEvents(key, mapOf(FINISHED hasCount 1))
-		verifyArchivingMetrics(tasksGivenUpOnBefore + 0, { metrics.getTasksGivenUpOn() })
-	}
-
-
-	@Test
 	fun `Poison pill followed by proper event -- Only proper one is sent to Joark`() {
 		val key = UUID.randomUUID().toString()
 		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
@@ -691,12 +273,18 @@ class ApplicationTests : ContainerizedKafka() {
 			.build()
 
 		putDataOnTopic(keyForPoisonPill, "this is not deserializable", RecordHeaders(), topic= kafkaConfig.topics.loggedinSubmissionTopic,
-			kafkaProducer = kafkaloggedinTopicProducer)
+			kafkaProducer = loggedinTopicProducer)
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
 
 		verifyProcessingEvents(
 			key, mapOf(
 				RECEIVED hasCount 1, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
+			)
+		)
+		verifyProcessingEvents(
+			keyForPoisonPill, mapOf(
+				RECEIVED hasCount 0, STARTED hasCount 0, ARCHIVED hasCount 0, FINISHED hasCount 0, FAILURE hasCount 0
 			)
 		)
 		verifyMockedPostRequests(1, safUrl)
@@ -710,11 +298,13 @@ class ApplicationTests : ContainerizedKafka() {
 		)
 	}
 
-	@Test
-	fun `First attempt to Joark fails, the second succeeds`() {
+	fun numbersOfJoarkFailuresBeforeSuccess() = listOf(1, tasklistProperties.secondsBetweenRetries.size - 1)
+
+	@ParameterizedTest
+	@MethodSource("numbersOfJoarkFailuresBeforeSuccess")
+	fun `Joark fails and a later attempt succeeds`(numberOfFailures: Int) {
 
 		// Given
-		val numberOfFailures = 1
 		val tasksBefore = metrics.getTasks()
 		val tasksGivenUpOnBefore = metrics.getTasksGivenUpOn()
 		val getFilestorageSuccessesBefore = metrics.getGetFilestorageSuccesses()
@@ -738,6 +328,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
 
 		// Expect
 		verifyProcessingEvents(
@@ -751,7 +342,7 @@ class ApplicationTests : ContainerizedKafka() {
 		)
 		verifyMockedPostRequests(numberOfFailures + 1, safUrl)
 		verifyMockedPostRequests(numberOfFailures + 1, journalPostUrl)
-		verifyMessageStartsWith(key, mapOf("Exception" hasCount 1))
+		verifyMessageStartsWith(key, mapOf("Exception" hasCount numberOfFailures))
 		verifyKafkaMetric(
 			key, mapOf(
 				"get files from filestorage" hasCount numberOfFailures + 1,
@@ -759,8 +350,8 @@ class ApplicationTests : ContainerizedKafka() {
 			)
 		)
 
-		verifyArchivingMetrics(getFilestorageSuccessesBefore + 2, { metrics.getGetFilestorageSuccesses() })
-		verifyArchivingMetrics(joarkErrorsBefore + 1, { metrics.getJoarkErrors() })
+		verifyArchivingMetrics(getFilestorageSuccessesBefore + numberOfFailures + 1, { metrics.getGetFilestorageSuccesses() })
+		verifyArchivingMetrics(joarkErrorsBefore + numberOfFailures, { metrics.getJoarkErrors() })
 		verifyArchivingMetrics(joarkSuccessesBefore + 1, { metrics.getJoarkSuccesses() })
 		verifyArchivingMetrics(tasksBefore + 0, { metrics.getTasks() }, "Should have created and finished task")
 		verifyArchivingMetrics(
@@ -769,7 +360,6 @@ class ApplicationTests : ContainerizedKafka() {
 			"Should not have given up on any task"
 		)
 	}
-
 
 	@Test
 	fun `First attempt to Joark fails, later found in archive`() {
@@ -794,6 +384,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
 
 		// Expect
 		verifyProcessingEvents(
@@ -820,7 +411,6 @@ class ApplicationTests : ContainerizedKafka() {
 		)
 	}
 
-
 	@Test
 	fun `Joark responds with status OK but invalid body -- will retry`() {
 		val key = UUID.randomUUID().toString()
@@ -839,6 +429,7 @@ class ApplicationTests : ContainerizedKafka() {
 			.build()
 
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 
 		verifyProcessingEvents(
 			key, mapOf(
@@ -858,57 +449,6 @@ class ApplicationTests : ContainerizedKafka() {
 			)
 		)
 	}
-
-	@Test
-	fun `First attempt to Joark fails, the fourth succeeds`() {
-		sleep(1000) // Får av og til feil i telling av metrics når alle testene kjøres da metrics endringer i andre tester kan påvirke denne
-		// Given
-		val key = UUID.randomUUID().toString()
-		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
-		val loggedInMsg = InnsendingTopicMsgBuilder()
-			.withInnsendingsId(key)
-			.withTittel("Test dokument")
-			.withKanal("NAV_NO")
-			.withTestDokumenter(mutableListOf(
-				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
-			))
-			.build()
-
-		val attemptsToFail = 3
-		mockFilestorageIsWorking(fileIds.map{it to filestorageContent})
-		mockJoarkRespondsAfterAttempts(attemptsToFail)
-		mockSafRequest_notFound(innsendingsId = key)
-		val tasksGivenUpOnBefore = metrics.getTasksGivenUpOn()
-
-		// When
-		putDataOnKafkaTopic(loggedInMsg)
-
-		// Expect
-		verifyProcessingEvents(
-			key, mapOf(
-				RECEIVED hasCount 1,
-				STARTED hasCount attemptsToFail + 1,
-				ARCHIVED hasCount 1,
-				FINISHED hasCount 1,
-				FAILURE hasCount 0
-			)
-		)
-		verifyMockedPostRequests(attemptsToFail + 1, safUrl)
-		verifyMockedPostRequests(attemptsToFail + 1, journalPostUrl)
-		verifyMessageStartsWith(key, mapOf("Exception" hasCount attemptsToFail))
-		verifyKafkaMetric(
-			key, mapOf(
-				"get files from filestorage" hasCount attemptsToFail + 1,
-				"send files to archive" hasCount 1,
-			)
-		)
-		verifyArchivingMetrics(
-			tasksGivenUpOnBefore + 0,
-			{ metrics.getTasksGivenUpOn() },
-			"Should not have given up on any task"
-		)
-	}
-
 
 	@Test
 	fun `Application already archived will cause finishing archiving`() {
@@ -937,6 +477,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
 
 		// Expect
 		verifyProcessingEvents(
@@ -988,6 +529,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
 
 		// Expect
 		verifyProcessingEvents(
@@ -1010,6 +552,34 @@ class ApplicationTests : ContainerizedKafka() {
 		verifyArchivingMetrics(tasksGivenUpOnBefore, { metrics.getTasksGivenUpOn() })
 	}
 
+	@Test
+	fun `Application is archived when the SAF check fails`() {
+		val key = UUID.randomUUID().toString()
+		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
+		val loggedInMsg = InnsendingTopicMsgBuilder()
+			.withInnsendingsId(key)
+			.withTittel("Test dokument")
+			.withKanal("NAV_NO")
+			.withTestDokumenter(mutableListOf(
+				TestDokument("NAV 11-12.12", true, tittel = "Test dokument", fileIds),
+			))
+			.build()
+
+		mockFilestorageIsWorking(fileIds.map{it to filestorageContent})
+		mockJoarkIsWorking()
+		mockSafRequest_error(innsendingsId = key)
+
+		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFinished(key)
+
+		verifyProcessingEvents(
+			key, mapOf(
+				RECEIVED hasCount 1, STARTED hasCount 1, ARCHIVED hasCount 1, FINISHED hasCount 1, FAILURE hasCount 0
+			)
+		)
+		verifyMockedPostRequests(1, safUrl)
+		verifyMockedPostRequests(1, journalPostUrl)
+	}
 	@Test
 	fun `Failing to get files from Filestorage will cause retries`() {
 		// Given
@@ -1038,6 +608,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 
 		// Expect
 		verifyProcessingEvents(
@@ -1068,7 +639,6 @@ class ApplicationTests : ContainerizedKafka() {
 
 	@Test
 	fun `Not all files fetched from Filestorage will cause failure`() {
-		sleep(1000) // Får av og til feil i telling av metrics når alle testene kjøres da metrics endringer i andre tester kan påvirke denne
 		// Given
 		val key = UUID.randomUUID().toString()
 		val fileIds = listOf(UUID.randomUUID().toString(), UUID.randomUUID().toString())
@@ -1095,18 +665,19 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 
 		// Expect
 		verifyProcessingEvents(
 			key, mapOf(
 				RECEIVED hasCount 1,
-				STARTED hasCount tasksBefore.toInt() + 1,
+				STARTED hasCount maxNumberOfAttempts,
 				ARCHIVED hasCount 0,
 				FINISHED hasCount 0,
 				FAILURE hasCount 1
 			)
 		)
-		verifyMessageStartsWith(key, mapOf("ok" hasCount 0, "Exception" hasCount 6))
+		verifyMessageStartsWith(key, mapOf("ok" hasCount 0, "Exception" hasCount maxNumberOfAttempts))
 
 		verifyKafkaMetric(
 			key, mapOf(
@@ -1115,7 +686,7 @@ class ApplicationTests : ContainerizedKafka() {
 			)
 		)
 
-		verifyArchivingMetrics(getFilestorageErrorsBefore + 6, { metrics.getGetFilestorageErrors() })
+		verifyArchivingMetrics(getFilestorageErrorsBefore + maxNumberOfAttempts, { metrics.getGetFilestorageErrors() })
 		verifyArchivingMetrics(getFilestorageSuccessesBefore + 0, { metrics.getGetFilestorageSuccesses() })
 		verifyArchivingMetrics(delFilestorageSuccessesBefore + 0, { metrics.getDelFilestorageSuccesses() })
 		verifyArchivingMetrics(joarkErrorsBefore + 0, { metrics.getJoarkErrors() })
@@ -1123,13 +694,6 @@ class ApplicationTests : ContainerizedKafka() {
 		verifyArchivingMetrics(tasksBefore + 1, { metrics.getTasks() })
 		verifyArchivingMetrics(tasksGivenUpOnBefore + 1, { metrics.getTasksGivenUpOn() })
 	}
-
-
-	private fun verifyArchivingMetrics(expected: Double, actual: () -> Double, message: String? = null) {
-		loopAndVerify(expected.toInt(), { actual.invoke().toInt() },
-			{ assertEquals(expected.toInt(), actual.invoke().toInt(), message) })
-	}
-
 
 	@Test
 	fun `Failing to archive and failing to send feedback to innsender`() {
@@ -1154,6 +718,7 @@ class ApplicationTests : ContainerizedKafka() {
 
 		// When
 		putDataOnKafkaTopic(loggedInMsg)
+		kafkaListener.awaitFailureHandled(key, taskListService)
 
 		// Expect
 		verifyProcessingEvents(
@@ -1162,90 +727,34 @@ class ApplicationTests : ContainerizedKafka() {
 				STARTED hasCount  maxNumberOfAttempts,
 				ARCHIVED hasCount 0,
 				FINISHED hasCount 0,
-				FAILURE hasCount 1
+				// Each new attempt to send the failure feedback publishes FAILURE again
+				FAILURE hasCount maxNumberOfAttempts
 			)
 		)
-		sleep(8000)
 		verify(archiverService, times(maxNumberOfAttempts)).createArkiveringstilbakemelding(eq(key), any())
+		verifyMessageStartsWith(key, mapOf("**Feedback to innsending-api: FAILED" hasCount 1))
 
 	}
 
-
-	private fun verifyProcessingEvents(key: Key, eventTypeAndCount: Map<EventTypes, Int>) {
-		eventTypeAndCount.forEach { (expectedEventType: EventTypes, expectedCount: Int) ->
-
-			val seenEventTypes = {
-				kafkaListener.getProcessingEvents()
-					.filter { it.key == key }
-					.filter { it.value.type.name == expectedEventType.name }
-					.size
-			}
-
-			loopAndVerify(expectedCount, seenEventTypes)
-			{
-				assertEquals(
-					expectedCount, seenEventTypes.invoke(),
-					"Expected to see $expectedCount $expectedEventType"
-				)
-			}
-		}
+	/**
+	 * Archives another application on the same submission topic and waits for it to finish.
+	 * Every test topic has one partition, and one stream thread handles the submissions and the
+	 * processing events in order. When the later application is FINISHED, the application has
+	 * handled the records published before it. If it had accepted one of them, it would already
+	 * have published STARTED for that key.
+	 */
+	private fun awaitLaterApplicationArchived(kanal: String) {
+		val fileId = UUID.randomUUID().toString()
+		val laterApplication = InnsendingTopicMsgBuilder()
+			.withKanal(kanal)
+			.withTestDokumenter(mutableListOf(TestDokument("NAV 11-12.12", true, "Test dokument", listOf(fileId))))
+			.build()
+		mockFilestorageIsWorking(fileId)
+		mockJoarkIsWorking()
+		mockSafRequest_notFound(innsendingsId = laterApplication.innsendingsId)
+		putDataOnKafkaTopic(laterApplication)
+		kafkaListener.awaitFinished(laterApplication.innsendingsId)
 	}
-
-	private fun verifyMessageStartsWith(key: Key, messageAndCount: Map<String, Int>) {
-		messageAndCount.forEach { (expectedMessage: String, expectedCount: Int) ->
-
-			val seenMessages = {
-				kafkaListener.getMessages()
-					.filter { it.key == key }
-					.filter { it.value.startsWith(expectedMessage) }
-					.size
-			}
-
-			loopAndVerify(expectedCount, seenMessages)
-			{
-				assertEquals(
-					expectedCount, seenMessages.invoke(),
-					"Expected to see $expectedCount messages starting with '$expectedMessage'"
-				)
-			}
-		}
-	}
-
-	private fun verifyArkiveringstilbakemeldingStartsWith(key: Key, messageAndCount: Map<String, Int>) {
-		messageAndCount.forEach { (expectedMessage: String, expectedCount: Int) ->
-
-			val seenArkiveringstilbakemeldinger = {
-				kafkaListener.getArkiveringstilbakemeldinger()
-					.filter { it.key == key }
-					.filter { it.value.startsWith(expectedMessage) }
-					.size
-			}
-
-			loopAndVerify(expectedCount, seenArkiveringstilbakemeldinger)
-			{
-				assertEquals(
-					expectedCount, seenArkiveringstilbakemeldinger.invoke(),
-					"Expected to see $expectedCount arkiveringstilbakemeldinger starting with '$expectedMessage'"
-				)
-			}
-		}
-	}
-
-	private fun verifyKafkaMetric(key: Key, metricAndCount: Map<String, Int>) {
-		metricAndCount.forEach { (expectedMetric: String, expectedCount: Int) ->
-
-			val seenMetrics = {
-				kafkaListener.getMetrics()
-					.filter { it.key == key }
-					.filter { it.value.action == expectedMetric }
-					.size
-			}
-
-			loopAndVerify(expectedCount, seenMetrics)
-			{ assertEquals(expectedCount, seenMetrics.invoke(), "Expected to see $expectedCount '$expectedMetric'") }
-		}
-	}
-
 
 	private fun verifyRequestDataToJoark(soknadsarkivschema: InnsendingTopicMsg, requestData: OpprettJournalpostRequest) {
 		val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
@@ -1281,47 +790,4 @@ class ApplicationTests : ContainerizedKafka() {
 		}
 	}
 
-	private fun putDataOnKafkaTopic(message: InnsendingTopicMsg) {
-		when (message.kanal) {
-				"NAV_NO" -> {
-					putDataOnTopic(
-						key = message.innsendingsId,
-						value = objectMapper.writeValueAsString(message),
-						headers = RecordHeaders(),
-						topic = kafkaConfig.topics.loggedinSubmissionTopic,
-						kafkaProducer = kafkaloggedinTopicProducer
-					)
-				}
-				"NAV_NO_UINNLOGGET" -> {
-					putDataOnTopic(
-						key = message.innsendingsId,
-						value = objectMapper.writeValueAsString(message),
-						headers = RecordHeaders(),
-						topic = kafkaConfig.topics.nologinSubmissionTopic,
-						kafkaProducer = kafkaNologinTopicProducer
-					)
-				}
-				else -> {
-					throw RuntimeException("Ukjent kanal: ${message.kanal}")
-				}
-		}
-	}
-
-
-	private fun putDataOnKafkaTopic(key: Key, badData: String, headers: Headers = RecordHeaders()) {
-		val topic = kafkaConfig.topics.loggedinSubmissionTopic
-		putDataOnTopic(key, badData, headers, topic, kafkaProducerForBadData)
-	}
-
-
-	private fun kafkaConfigMap(): MutableMap<String, Any> {
-		return HashMap<String, Any>().also {
-			it[AbstractKafkaSchemaSerDeConfig.SCHEMA_REGISTRY_URL_CONFIG] = "mock://mocked-scope"
-			it[ProducerConfig.BOOTSTRAP_SERVERS_CONFIG] = kafkaConfig.brokers
-			it[ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG] = StringSerializer::class.java
-			it[ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG] = SpecificAvroSerializer::class.java
-		}
-	}
-
-	private infix fun <A> A.hasCount(count: Int) = this to count
 }

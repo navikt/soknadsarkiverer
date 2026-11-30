@@ -36,7 +36,7 @@ spring:
 
 token:
   server:
-    port: 1888
+    port: ${mock-oauth2-server.port}
 
 auth:
   issuers:
@@ -54,7 +54,6 @@ application:
   schema-registry-scope: mocked-scope
   KAFKA_SCHEMA_REGISTRY: mock://mocked-scope
   KAFKA_STREAMS_APPLICATION_ID: testApplicationId
-  mocked-port-for-external-services: 2908
   BOOTSTRAPPING_TIMEOUT: 1
   DELAY_BEFORE_KAFKA_INITIALIZATION: 0
 kafka:
@@ -86,8 +85,8 @@ kafka:
 services:
   tasklist:
     scheduling:
-      startUpSeconds: 4
-      secondsBetweenRetries: [0,1,0,0,0,0]
+      startUpSeconds: 0
+      secondsBetweenRetries: [0,0,0]
 
 no.nav.security:
   jwt:

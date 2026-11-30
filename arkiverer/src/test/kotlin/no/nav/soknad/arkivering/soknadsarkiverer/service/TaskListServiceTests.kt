@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import java.util.*
 
 class TaskListServiceTests {
@@ -137,13 +138,38 @@ class TaskListServiceTests {
 	}
 
 	@Test
+	fun `During startup, a received task waits before it is started`() {
+		val startUpSeconds = 60L
+		val startingTaskListService = TaskListService(
+			archiverService,
+			safService,
+			startUpSeconds,
+			listOf(0L),
+			ApplicationState(),
+			scheduler,
+			metrics,
+			kafkaPublisher
+		)
+		val key = UUID.randomUUID().toString()
+		val scheduledAt = slot<Instant>()
+		every { scheduler.scheduleSingleTask(any(), capture(scheduledAt)) } just Runs
+
+		val before = Instant.now()
+		startingTaskListService.addOrUpdateTask(key, soknadarkivschema, EventTypes.RECEIVED)
+
+		verify(exactly = 1) { scheduler.scheduleSingleTask(any(), any()) }
+		assertFalse(scheduledAt.captured.isBefore(before.plusSeconds(startUpSeconds)))
+		verify(exactly = 0) { kafkaPublisher.putProcessingEventOnTopic(eq(key), any(), any()) }
+	}
+
+	@Test
 	fun `Archiving succeeds - will trigger ARCHIVED processing event`() {
 		val key = UUID.randomUUID().toString()
 		runScheduledTaskOnScheduling()
 
 		taskListService.addOrUpdateTask(key, soknadarkivschema, EventTypes.STARTED)
 
-		verify(exactly = 1, timeout = 2_000) { archiverService.archive(eq(key), any(), any()) }
+		// ARCHIVED is published after archive() returns, so no further archive() calls can follow.
 		verify(atLeast = 1, timeout = 2_000) {
 			kafkaPublisher.putProcessingEventOnTopic(
 				eq(key),
@@ -151,7 +177,7 @@ class TaskListServiceTests {
 				any()
 			)
 		}
-
+		verify(exactly = 1) { archiverService.archive(eq(key), any(), any()) }
 	}
 
 	@Test
@@ -193,7 +219,7 @@ class TaskListServiceTests {
 				any()
 			)
 		}
-		verify(exactly = 1, timeout = 2_000) { archiverService.archive(eq(key), any(), any()) }
+		// ARCHIVED is published after archive() returns, so no further archive() calls can follow.
 		verify(atLeast = 1, timeout = 2_000) {
 			kafkaPublisher.putProcessingEventOnTopic(
 				eq(key),
@@ -201,16 +227,7 @@ class TaskListServiceTests {
 				any()
 			)
 		}
-
-	}
-
-	private fun verifyTaskIsRunning(key: String) {
-		val getCount = {
-			taskListService.listTasks()
-				.filter { it.key == key && it.value.second.availablePermits() == 0 }
-				.size
-		}
-		loopAndVerify(1, getCount)
+		verify(exactly = 1) { archiverService.archive(eq(key), any(), any()) }
 	}
 
 	private fun runScheduledTaskOnScheduling() {
@@ -235,6 +252,5 @@ class TaskListServiceTests {
 
 
 	private fun getTaskListCount(key: String) = getTaskListPair(key).first
-	private fun getTaskListLock(key: String) = getTaskListPair(key).second
 	private fun getTaskListPair(key: String) = taskListService.listTasks()[key] ?: error("Expected to find $key in map")
 }
