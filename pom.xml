@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.1.2</version>
+		<version>4.2.0</version>
 		<relativePath/>
 	</parent>
 
@@ -18,7 +18,7 @@
 
 	<properties>
 		<java.version>21</java.version>
-		<spring-boot.version>4.1.2</spring-boot.version>
+		<spring-boot.version>4.2.0</spring-boot.version>
 
 		<kotlin.version>2.4.21</kotlin.version>
 		<maven.version>3.8.8</maven.version>
@@ -36,8 +36,8 @@
 		<commons-codec.version>1.23.0</commons-codec.version>
 
 		<!-- OpenAPI -->
-		<springdoc-openapi.version>3.2.0</springdoc-openapi.version>
-		<swagger-annotations.version>2.2.55</swagger-annotations.version>
+		<springdoc-openapi.version>3.2.1</springdoc-openapi.version>
+		<swagger-annotations.version>2.2.56</swagger-annotations.version>
 		<okhttp3.version>5.5.1</okhttp3.version>
 
 		<!--Kotlin-->
@@ -63,7 +63,7 @@
 		<mock-oauth2-server.version>6.1.5</mock-oauth2-server.version>
 
 		<!--Plugins-->
-		<versions-maven-plugin.version>2.25.1</versions-maven-plugin.version>
+		<versions-maven-plugin.version>2.25.3</versions-maven-plugin.version>
 		<openapi-generator-maven-plugin.version>7.27.0</openapi-generator-maven-plugin.version>
 		<cyclonedx-maven-plugin.version>2.9.3</cyclonedx-maven-plugin.version>
 		<maven-enforcer.version>3.7.0</maven-enforcer.version>

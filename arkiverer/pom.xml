@@ -111,7 +111,7 @@
 		<dependency>
 			<groupId>at.yawk.lz4</groupId>
 			<artifactId>lz4-java</artifactId>
-			<version>1.14.0</version>
+			<version>1.14.1</version>
 			<scope>runtime</scope>
 		</dependency>
 		<!-- Override Kafka's vulnerable Snappy version. kafka-clients 4.4.0 still declares 1.1.10.7; 1.1.10.10 or newer is required. -->
@@ -149,7 +149,7 @@
 		<dependency>
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
-			<version>33.7.2-jre</version>
+			<version>33.8.0-jre</version>
 			<scope>runtime</scope>
 		</dependency>
 
