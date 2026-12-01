@@ -60,7 +60,7 @@
 		<wiremock.version>4.0.0-beta.41</wiremock.version>
 		<wiremock-junit5.version>4.0.0-beta.41</wiremock-junit5.version>
 		<kotlintest.version>3.4.2</kotlintest.version>
-		<mock-oauth2-server.version>6.1.5</mock-oauth2-server.version>
+		<mock-oauth2-server.version>7.0.1</mock-oauth2-server.version>
 
 		<!--Plugins-->
 		<versions-maven-plugin.version>2.25.1</versions-maven-plugin.version>
